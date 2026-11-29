@@ -28,6 +28,12 @@ Coins are banked when you clear a level (+2 bonus for a deathless clear). Spend 
 
 Owned upgrades can be toggled on/off in the shop. The **Reset** button clears all progress.
 
+## Adaptive music
+
+The soundtrack is synthesised live with the Web Audio API — no audio files. A calm 92 BPM loop (Am – F – C – E) plays while you're unseen; when any enemy spots you the tempo accelerates to 140 BPM and a chase layer (four-on-the-floor kick, snare, 16th hats, pulsing bass, stabs) fades in, then winds back down once you break line of sight.
+
+A look-ahead scheduler places one 16th-note step at a time using the *current* tempo, and the tempo glides toward its target by at most 3.5% per step. Tempo changes therefore happen seamlessly at any point in the loop — no restarts, jumps or gaps. The arpeggio's echo is tempo-synced and stretches with it. Music and sound effects have separate on/off buttons.
+
 ## Controls
 
 | Action | Keyboard | Touch |

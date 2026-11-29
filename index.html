@@ -95,6 +95,7 @@ kbd{font:inherit;font-weight:700;background:var(--panel);border:1px solid var(--
       <span class="chip">Bank <b id="hBank">0</b></span>
       <button id="bPause">Pause</button>
       <button id="bSnd" aria-pressed="true">Sound on</button>
+      <button id="bMus" aria-pressed="true">Music on</button>
       <button id="bReset" class="danger">Reset</button>
     </div>
   </header>
@@ -495,9 +496,86 @@ $('bPause').addEventListener('click',()=>{state==='play'?pause():state==='pause'
 
 // sound
 let ac=null,snd=true;
-function ensureAudio(){if(!ac){try{ac=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(ac&&ac.state==='suspended')ac.resume().catch(()=>{})}
+function ensureAudio(){if(!ac){try{ac=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(ac&&ac.state==='suspended')ac.resume().catch(()=>{});if(ac&&!M.bus)musicInit()}
 function beep(f,d,type='square',v=.04){if(!snd||!ac)return;try{const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,ac.currentTime);g.gain.exponentialRampToValueAtTime(.0001,ac.currentTime+d);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
 $('bSnd').addEventListener('click',e=>{snd=!snd;e.currentTarget.textContent=snd?'Sound on':'Sound off';e.currentTarget.setAttribute('aria-pressed',snd);ensureAudio()});
+
+// ---------- Adaptive background music ----------
+// A 4-bar loop (Am - F - C - E) synthesised live. A look-ahead scheduler places one 16th-note
+// step at a time, each step's length taken from the *current* tempo. The tempo itself glides
+// toward its target a little on every step, so it speeds up / slows down smoothly at any point
+// in the loop with no restart, jump or gap. "Intensity" glides the same way and crossfades the
+// calm layer into the chase layer (four-on-the-floor kick, snare, 16th hats, pulsing bass, stabs).
+const CH=[{r:45,t:[57,60,64]},{r:41,t:[57,60,65]},{r:48,t:[55,60,64]},{r:40,t:[56,59,64]}];
+const mtof=m=>440*2**((m-69)/12);
+const M={on:true,bus:null,send:null,dly:null,noise:null,timer:0,next:0,step:0,bpm:92,int:0,want:0,CALM:92,HYPE:140};
+try{M.on=localStorage.getItem('dotmaze-music')!=='off'}catch(e){}
+function musicInit(){
+  if(M.bus||!ac)return;
+  try{
+    M.bus=ac.createGain();M.bus.gain.value=0;M.bus.connect(ac.destination);
+    M.dly=ac.createDelay(2);const fb=ac.createGain(),wet=ac.createGain();fb.gain.value=.33;wet.gain.value=.28;
+    M.send=ac.createGain();M.send.connect(M.dly);M.dly.connect(fb);fb.connect(M.dly);M.dly.connect(wet);wet.connect(M.bus);
+    const len=ac.sampleRate*.5|0,b=ac.createBuffer(1,len,ac.sampleRate),d=b.getChannelData(0);
+    for(let i=0;i<len;i++)d[i]=Math.random()*2-1;M.noise=b;
+    M.next=ac.currentTime+.1;M.timer=setInterval(musicTick,25);
+  }catch(e){M.bus=null}
+}
+function env(g,t,vol,att,dur){g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+att);g.gain.exponentialRampToValueAtTime(.0001,t+dur)}
+function tone(t,{f,type='triangle',dur=.2,vol=.1,att=.005,cut=0,q=1,detune=0,send=0}){
+  if(vol<.0008)return;
+  const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.setValueAtTime(f,t);if(detune)o.detune.value=detune;
+  let n=o;if(cut){const fl=ac.createBiquadFilter();fl.type='lowpass';fl.frequency.value=cut;fl.Q.value=q;o.connect(fl);n=fl}
+  n.connect(g);g.connect(M.bus);if(send)g.connect(M.send);env(g,t,vol,att,dur);o.start(t);o.stop(t+dur+.05);
+}
+function noiseHit(t,vol,dur,type,freq,q=1){
+  if(vol<.0008)return;
+  const s=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain();s.buffer=M.noise;f.type=type;f.frequency.value=freq;f.Q.value=q;
+  s.connect(f);f.connect(g);g.connect(M.bus);env(g,t,vol,.002,dur);s.start(t,Math.random()*.4);s.stop(t+dur+.02);
+}
+function kick(t,v){const o=ac.createOscillator(),g=ac.createGain();o.type='sine';o.frequency.setValueAtTime(150,t);o.frequency.exponentialRampToValueAtTime(42,t+.13);
+  o.connect(g);g.connect(M.bus);env(g,t,v,.003,.32);o.start(t);o.stop(t+.36)}
+function snare(t,v){noiseHit(t,v,.15,'bandpass',1800,.8);tone(t,{f:190,type:'triangle',dur:.08,vol:v*.5})}
+function playStep(t,i,sd){
+  const s=i%16,bar=i>>4,C=CH[bar],k=M.int,calm=1-k*.6;
+  // drums
+  if(s%4===0){const v=Math.max(s%8===0?.5*calm:0,.62*k);if(v>.02)kick(t,v)}
+  if((s===4||s===12)&&k>.03)snare(t,.3*k);
+  if(bar===3&&s>=13&&k>.5)snare(t,.16*k);
+  const hv=(s%4===2?.03*calm:0)+k*(s%2?.032:.016);noiseHit(t,hv,s%8===6&&k>.5?.12:.035,'highpass',7000);
+  // bass: calm syncopated root, crossfading into a driving octave pulse
+  if(s===0||s===7||s===10)tone(t,{f:mtof(C.r),type:'sawtooth',dur:sd*(s===0?6:3),vol:.13*(1-k),cut:320,q:4});
+  if(s%2===0)tone(t,{f:mtof(C.r+(s%4===2?12:0)),type:'sawtooth',dur:sd*1.7,vol:.11*k,cut:500+1400*k,q:6});
+  // pad on each bar, brighter when spotted
+  if(s===0)for(const m of C.t)for(const dt of[-7,7])tone(t,{f:mtof(m),type:'sawtooth',detune:dt,dur:sd*16+.4,att:.35,vol:.017,cut:700+1600*k,q:.7});
+  // arpeggio through a tempo-synced echo
+  if(s%2===0)tone(t,{f:mtof(C.t[(s>>1)%3]+12),type:'triangle',dur:.3,vol:.05*(1-k*.4),send:1});
+  else tone(t,{f:mtof(C.t[((s+1)>>1)%3]+24),type:'square',dur:.09,vol:.022*k,cut:3000,send:1});
+  // chase stabs
+  const st=[0,3,6,10,13].indexOf(s);
+  if(st>=0)tone(t,{f:mtof(C.t[[2,1,2,0,1][st]]+12),type:'square',dur:sd*1.2,vol:.04*k,cut:1800+1500*k,q:3});
+}
+function musicTick(){
+  if(!ac||!M.bus||ac.state!=='running')return;
+  const now=ac.currentTime,playing=state==='play'||state==='dead';
+  M.bus.gain.setTargetAtTime(M.on?(playing?.2:.1):0,now,.25);
+  if(!M.on||document.hidden){M.next=now+.05;return}
+  if(M.next<now)M.next=now+.02; // after a stall, carry on from now rather than bursting to catch up
+  while(M.next<now+.12){
+    const sd=60/M.bpm/4;
+    try{playStep(M.next,M.step,sd)}catch(e){}
+    const tgt=M.want?M.HYPE:M.CALM;
+    // glide, but never more than 3.5% per 16th note so it accelerates smoothly instead of lurching
+    const nb=M.bpm+(tgt-M.bpm)*(1-Math.exp(-sd/(tgt>M.bpm?.45:1.6)));
+    M.bpm=Math.min(M.bpm*1.035,Math.max(M.bpm/1.035,nb));
+    M.int+=(M.want-M.int)*(1-Math.exp(-sd/(M.want>M.int?.25:1.4)));
+    M.next+=sd;M.step=(M.step+1)%64;
+  }
+  M.dly.delayTime.setTargetAtTime(60/M.bpm*.75,now,.08);
+}
+const setMusicBtn=()=>{const b=$('bMus');b.textContent=M.on?'Music on':'Music off';b.setAttribute('aria-pressed',M.on)};
+setMusicBtn();
+$('bMus').addEventListener('click',()=>{M.on=!M.on;try{localStorage.setItem('dotmaze-music',M.on?'on':'off')}catch(e){}setMusicBtn();ensureAudio()});
 
 // input
 const KM={ArrowUp:[0,-1],KeyW:[0,-1],ArrowDown:[0,1],KeyS:[0,1],ArrowLeft:[-1,0],KeyA:[-1,0],ArrowRight:[1,0],KeyD:[1,0]};
@@ -617,6 +695,7 @@ let last=performance.now();
 function loop(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;
   if(state==='play')update(dt);
+  M.want=state==='play'&&L&&L.enemies.some(e=>e.alert>0&&!(e.frozen>0))?1:0;
   for(const p of parts){p.l-=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.9;p.vy*=.9}
   parts=parts.filter(p=>p.l>0);for(const b of beams)b.l-=dt;beams=beams.filter(b=>b.l>0);flash=Math.max(0,flash-dt*2);
   if(L)draw(now/1000);
